@@ -25,7 +25,15 @@ All integration boundaries use `UTF16Range`. `EditEngine` rejects negative/overf
 
 Current suggestions are invalidated immediately on text edits. Detached local analysis is debounced, cancellable, and discarded if its generation/document/revision is obsolete. Native spelling uses asynchronous `NSSpellChecker` requests in bounded overlapping chunks. Chunk ownership and whitespace boundaries prevent duplicate boundary findings; incomplete tokens at a cut are skipped. Named entities identified by NaturalLanguage, quoted passages, code, URLs, and recognizable identifiers are protected. Name recognition is conservative and incomplete. Local style expressions run on a background task; native UI updates stay on the main actor.
 
-IME marked text suspends analysis and clears highlights until composition commits. Dictation is left to NSTextView; complex live dictation/IME behavior is not yet manually certified. Highlights are temporary layout attributes and do not pollute RTF data. Native editor attributes are saved with RTF documents. Meaning-changing rich-text replacement can flatten formatting inside the changed range and is disclosed in the review panel.
+IME marked text suspends analysis and clears highlights until composition commits. Dictation is left to NSTextView; complex live dictation/IME behavior is not yet manually certified. Highlights are temporary layout attributes and do not pollute RTF data. Rich text edits are checked against the existing attributed range and protected list and table boundaries before proposals are displayed and again before application. Uniform styled runs pass their attributes to replacements. Unsafe replacements are withheld or disabled while proposal copying remains available. Style changes invalidate obsolete proposals without resending identical document text to cloud checks.
+
+## Rich text editor
+
+The workspace defaults to RTF for document creation. `RichContent` encodes the attributed editor content and validates its exact UTF-16 text against the paired plain text before publishing an edit. It checks decoded content for attachments and can recover plain text from a stored document whose rich payload cannot safely open. The library retains both fields in schema 1. Plain text drives search, counts, checks, and proposal ranges.
+
+`RichFormatting` applies inline and paragraph styles to the native text storage and typing attributes, reflects active and mixed attributes in the adaptive `RichToolbar`, and handles list continuation, exit, nesting, and marker updates. `RichTable` uses native `NSTextTable` and paragraph blocks, with one paragraph per cell, structured cell navigation, guarded text edits, and grouped row and column changes. Rich and plain clipboard representations are available when copying. The paste path validates rich data and protects structural boundaries.
+
+`DocumentFormats` imports and exports separate files. `RichTextConversion` converts supported Markdown formatting or literal plain text into a new rich document. Unsupported Markdown passages stay literal with a conversion notice. DOCX exchange uses the macOS converter with a warning, and the supported rich text export is RTF. Markdown source retains its own editing and preview paths.
 
 ## Storage
 
@@ -76,7 +84,7 @@ Read-only capture uses public [selected-text](https://developer.apple.com/docume
 
 ### Markdown tables
 
-`MarkdownTable` parses top-level GFM source into headers, rows, alignments, and UTF-16 block ranges. Escaped pipes remain inline Markdown; the explicit spreadsheet importer escapes literal text and handles TSV quoting. It rejects embedded newlines and excessive dimensions. Rows exceeding header width are flagged so the grid cannot silently drop their extra cells.
+`MarkdownTable` parses top-level GFM source into headers, rows, alignments, and UTF-16 block ranges. Escaped pipes remain inline Markdown; the shared spreadsheet parser handles TSV quoting and empty cells, and Markdown insertion escapes literal text. It rejects embedded newlines and excessive dimensions. Rows exceeding header width are flagged so the grid cannot silently drop their extra cells.
 
 `MarkdownTableSession` holds a temporary grid plus the original document ID, revision, range, and text. Apply revalidates these through `EditorBridge`, replaces only the captured range in a named undo group, and uses the normal text-change/autosave path. Cancel does not mutate source. The toolbar and Table menu share this path. Undo routes to the active sheet field while the grid is open.
 

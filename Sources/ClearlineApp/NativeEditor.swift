@@ -8,79 +8,94 @@ final class EditorBridge {
     var documentID: UUID?
     var showSource: (() -> Void)?
     func apply(_ suggestions: [Suggestion], document: WritingDocument, batch: Bool = false) throws {
-        guard documentID == document.id, let textView, textView.string == document.text, !textView.hasMarkedText() else { throw EditError.stale }
+        guard documentID == document.id, let textView, textView.isEditable, textView.string.utf16.elementsEqual(document.text.utf16), !textView.hasMarkedText() else { throw EditError.stale }
         let edits = try EditEngine.approved(suggestions, in: document, batch: batch)
         guard !edits.isEmpty else { return }
+        guard edits.allSatisfy({ permits($0, in: document) }) else { throw RichTextError.structure }
         showSource?()
         let oldSelection = textView.selectedRange()
         var cursor = oldSelection.location
-        guard textView.shouldChangeText(inRanges: edits.map { NSValue(range: $0.range.nsRange) }, replacementStrings: edits.map(\.replacement)) else { throw EditError.stale }
+        textView.breakUndoCoalescing()
         textView.undoManager?.beginUndoGrouping()
+        defer { textView.undoManager?.endUndoGrouping() }
+        if edits.count == 1, let edit = edits.first, edit.rule == "openai.append" {
+            guard textView.preflightStructure(edit.range.nsRange, with: edit.replacement) else { throw EditError.stale }
+        } else {
+            guard textView.shouldChangeText(inRanges: edits.map { NSValue(range: $0.range.nsRange) },
+                                            replacementStrings: edits.map(\.replacement)) else { throw EditError.stale }
+        }
         for edit in edits {
-            textView.textStorage?.replaceCharacters(in: edit.range.nsRange, with: edit.replacement)
+            if document.format == .rtf, let storage = textView.textStorage {
+                let start = edit.range.location
+                let attributes = start < storage.length ? storage.attributes(at: start, effectiveRange: nil) : textView.typingAttributes
+                let value = NSMutableAttributedString(string: edit.replacement, attributes: attributes)
+                if edit.rule == "openai.append" {
+                    let body = RichContent.body((textView as? ClearlineTextView)?.state?.preferences.textSize ?? 18)
+                    value.setAttributes(body, range: NSRange(location: 0, length: value.length))
+                    if start > 0, !textView.string.hasSuffix("\n"), value.string.hasPrefix("\n") {
+                        value.setAttributes(storage.attributes(at: start - 1, effectiveRange: nil), range: NSRange(location: 0, length: 1))
+                    }
+                }
+                storage.replaceCharacters(in: edit.range.nsRange, with: value)
+            } else {
+                textView.textStorage?.replaceCharacters(in: edit.range.nsRange, with: edit.replacement)
+            }
             if edit.range.location < cursor { cursor = max(edit.range.location, cursor + edit.replacement.utf16.count - edit.range.length) }
         }
         textView.didChangeText()
-        textView.undoManager?.endUndoGrouping(); textView.undoManager?.setActionName(edits.count == 1 ? "Accept suggestion" : "Accept mechanical corrections")
+        textView.undoManager?.setActionName(edits.count == 1 ? "Accept suggestion" : "Accept mechanical corrections")
         textView.setSelectedRange(NSRange(location: min(cursor, textView.string.utf16.count), length: 0))
         textView.window?.makeFirstResponder(textView)
     }
     func reveal(_ range: NSRange) { showSource?(); textView?.setSelectedRange(range); textView?.scrollRangeToVisible(range) }
-    func replaceAll(_ text: String, richText: Data? = nil, action: String) {
-        guard let view = textView, !view.hasMarkedText() else { return }
+    func replaceAll(_ text: String, richText: Data? = nil, action: String) throws {
+        guard let view = textView, !view.hasMarkedText(), view.isEditable else { throw EditError.stale }
+        let content = try richText.map { try RichContent.decode($0, expected: text) }
         showSource?()
-        view.undoManager?.beginUndoGrouping()
         let range = NSRange(location: 0, length: view.string.utf16.count)
-        if view.shouldChangeText(in: range, replacementString: text) {
-            if let richText, let attributed = NSAttributedString(rtf: richText, documentAttributes: nil) { view.textStorage?.setAttributedString(attributed) }
-            else { view.textStorage?.replaceCharacters(in: range, with: text) }
-            view.didChangeText()
-        }
-        view.undoManager?.endUndoGrouping(); view.undoManager?.setActionName(action)
+        view.breakUndoCoalescing()
+        view.undoManager?.beginUndoGrouping()
+        defer { view.undoManager?.endUndoGrouping() }
+        guard view.preflightStructure(range, with: text) else { throw EditError.stale }
+        if view.isRichText {
+            let size = (view as? ClearlineTextView)?.state?.preferences.textSize ?? 18
+            view.textStorage?.setAttributedString(content ?? NSAttributedString(string: text, attributes: RichContent.body(size)))
+        } else { view.textStorage?.replaceCharacters(in: range, with: text) }
+        view.didChangeText()
+        view.undoManager?.setActionName(action)
     }
-    func copyAll() { guard let text = textView?.string else { return }; NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }
-    func copySelection() {
-        guard let view = textView, let text = try? EditEngine.substring(view.string, range: UTF16Range(view.selectedRange())) else { return }
-        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string)
-    }
-    func format(_ kind: String, document: WritingDocument) {
+    func copyAll() {
         guard let view = textView else { return }
-        showSource?()
-        if document.format == .rtf && (kind == "bold" || kind == "italic") {
-            let trait: NSFontTraitMask = kind == "bold" ? .boldFontMask : .italicFontMask
-            let range = view.selectedRange()
-            guard range.length > 0, view.shouldChangeText(in: range, replacementString: nil) else { return }
-            view.textStorage?.enumerateAttribute(.font, in: range) { value, subrange, _ in
-                let font = value as? NSFont ?? NSFont.systemFont(ofSize: 18)
-                let manager = NSFontManager.shared
-                let newFont = manager.traits(of: font).contains(trait) ? manager.convert(font, toNotHaveTrait: trait) : manager.convert(font, toHaveTrait: trait)
-                view.textStorage?.addAttribute(.font, value: newFont, range: subrange)
-            }
-            view.didChangeText(); return
-        }
+        copy(NSRange(location: 0, length: view.string.utf16.count))
+    }
+    func copySelection() {
+        guard let view = textView else { return }
+        copy(view.selectedRange())
+    }
+    private func copy(_ range: NSRange) {
+        guard let view = textView, let text = view.textStorage, NSMaxRange(range) <= text.length else { return }
+        let board = NSPasteboard.general
+        board.clearContents()
+        if view.isRichText, let data = view.rtf(from: range) { board.setData(data, forType: .rtf) }
+        board.setString((text.string as NSString).substring(with: range), forType: .string)
+    }
+    func format(_ command: RichCommand, document: WritingDocument) {
+        guard textView?.string.utf16.elementsEqual(document.text.utf16) == true else { return }
+        richFormat(command, document: document)
+    }
+
+    func format(_ kind: String, document: WritingDocument) {
+        guard let view = textView, documentID == document.id, view.isEditable,
+              view.string.utf16.elementsEqual(document.text.utf16), !view.hasMarkedText() else { return }
         if document.format == .rtf {
-            var range = view.selectedRange()
-            var attributes: [NSAttributedString.Key: Any] = [:]
-            if kind == "heading" {
-                range = (view.string as NSString).paragraphRange(for: range)
-                attributes[.font] = NSFont.systemFont(ofSize: 26, weight: .semibold)
-            } else if kind == "list" {
-                range = (view.string as NSString).paragraphRange(for: range)
-                let paragraph = NSMutableParagraphStyle()
-                paragraph.textLists = [NSTextList(markerFormat: .disc, options: 0)]
-                paragraph.headIndent = 24; paragraph.firstLineHeadIndent = 8
-                attributes[.paragraphStyle] = paragraph
-            } else if kind == "link" {
-                guard range.length > 0 else { return }
-                let alert = NSAlert(); alert.messageText = "Add a link"; alert.informativeText = "Enter the web address for the selected text."
-                let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24)); field.placeholderString = "https://example.com"
-                alert.accessoryView = field; alert.addButton(withTitle: "Add link"); alert.addButton(withTitle: "Cancel")
-                guard alert.runModal() == .alertFirstButtonReturn, let url = URL(string: field.stringValue), ["https", "http"].contains(url.scheme) else { return }
-                attributes[.link] = url
-            }
-            guard range.length > 0, !attributes.isEmpty, view.shouldChangeText(in: range, replacementString: nil) else { return }
-            view.textStorage?.addAttributes(attributes, range: range); view.didChangeText(); return
+            // Retain the original Markdown toolbar shortcuts for rich documents.
+            let commands: [String: RichCommand] = ["bold": .bold, "italic": .italic, "underline": .underline,
+                                                    "heading": .heading2, "list": .bullet, "link": .link]
+            if let command = commands[kind] { richFormat(command, document: document) }
+            return
         }
+        guard document.format == .md else { return }
+        showSource?()
         let range = view.selectedRange(), selected = (view.string as NSString).substring(with: range)
         let replacement: String
         switch kind {
@@ -102,6 +117,8 @@ struct NativeEditor: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = WorkspaceScrollView(); scroll.hasVerticalScroller = true; scroll.drawsBackground = false; scroll.borderType = .noBorder
         let view = ClearlineTextView(frame: .zero)
+        _ = view.layoutManager // Use the same TextKit 1 representation as our RTF reader.
+        view.importsGraphics = false
         view.isRichText = document.format == .rtf; view.allowsUndo = true; view.isEditable = true; view.isSelectable = true
         view.isAutomaticSpellingCorrectionEnabled = false; view.isContinuousSpellCheckingEnabled = false; view.isGrammarCheckingEnabled = false
         view.isAutomaticQuoteSubstitutionEnabled = false; view.isAutomaticDashSubstitutionEnabled = false
@@ -126,21 +143,47 @@ struct NativeEditor: NSViewRepresentable {
         scroll.isHidden = state.isMarkdownPreview
         if wasHidden && !scroll.isHidden { view.window?.makeFirstResponder(view) }
         state.editor.textView = view
-        let switching = state.editor.documentID != document.id
+        let switching = state.editor.documentID != document.id || !context.coordinator.loaded
         if switching {
+            context.coordinator.loaded = true
             context.coordinator.updating = true
             view.undoManager?.removeAllActions()
             view.isRichText = document.format == .rtf
-            if document.format == .rtf, let data = document.richText, let content = NSAttributedString(rtf: data, documentAttributes: nil) { view.textStorage?.setAttributedString(content) }
-            else { view.string = document.text }
-            view.setSelectedRange(NSRange(location: 0, length: 0)); state.editor.documentID = document.id
+            view.isEditable = true
+            let body = RichContent.body(state.preferences.textSize)
+            if view.isRichText {
+                do {
+                    let content = try document.richText.map { try RichContent.decode($0, expected: document.text) }
+                    view.textStorage?.setAttributedString(content ?? NSAttributedString(string: document.text, attributes: body))
+                } catch {
+                    view.textStorage?.setAttributedString(NSAttributedString(string: document.text, attributes: body))
+                    view.isEditable = false
+                    DispatchQueue.main.async {
+                        guard state.current?.id == document.id else { return }
+                        state.error = error.localizedDescription + " This document is read-only. Use Recover Plain Text Copy in the workspace menu."
+                    }
+                }
+            } else { view.string = document.text }
+            view.setSelectedRange(NSRange(location: 0, length: 0))
+            if view.isRichText {
+                view.defaultParagraphStyle = body[.paragraphStyle] as? NSParagraphStyle
+                view.typingAttributes = view.textStorage.flatMap { $0.length > 0 ? $0.attributes(at: 0, effectiveRange: nil) : nil } ?? body
+            }
+            state.editor.documentID = document.id
             context.coordinator.updating = false
+            context.coordinator.refreshSelection()
+            if document.text.isEmpty {
+                DispatchQueue.main.async { [weak view] in
+                    guard let view, state.current?.id == document.id, !state.isMarkdownPreview,
+                          let window = view.window, window.attachedSheet == nil else { return }
+                    window.makeFirstResponder(view)
+                }
+            }
         }
         if !view.hasMarkedText() {
             if !view.isRichText { view.font = NSFont.systemFont(ofSize: state.preferences.textSize); view.textColor = .labelColor }
             let paragraph = NSMutableParagraphStyle(); paragraph.lineSpacing = 9; paragraph.paragraphSpacing = 10
-            view.defaultParagraphStyle = paragraph
-            if !view.isRichText || switching { view.typingAttributes = [.font: NSFont.systemFont(ofSize: state.preferences.textSize), .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph] }
+            if !view.isRichText { view.defaultParagraphStyle = paragraph; view.typingAttributes = [.font: NSFont.systemFont(ofSize: state.preferences.textSize), .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph] }
             if !view.isRichText { view.textStorage?.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: view.string.utf16.count)) }
             if let layout = view.layoutManager {
                 let full = NSRange(location: 0, length: view.string.utf16.count)
@@ -154,33 +197,137 @@ struct NativeEditor: NSViewRepresentable {
                 }
             }
         }
+        if switching { view.updateTableWidth() }
         WorkspaceZoom.apply(state.workspaceZoom, to: scroll)
     }
     final class Coordinator: NSObject, NSTextViewDelegate {
         let state: AppState
         weak var view: NSTextView?
         var updating = false
+        var loaded = false
         init(state: AppState) { self.state = state }
         func textDidChange(_ notification: Notification) {
             guard !updating, let view else { return }
             if view.hasMarkedText() { state.compositionBegan(); return }
-            let rich = view.isRichText ? view.rtf(from: NSRange(location: 0, length: view.string.utf16.count)) : nil
-            state.textChanged(view.string, richText: rich)
+            state.capture(view)
+            (view as? ClearlineTextView)?.updateTableWidth()
+            refreshSelection()
         }
         func textViewDidChangeSelection(_ notification: Notification) {
             guard !updating, let view else { return }
-            let selection = view.selectedRange()
-            DispatchQueue.main.async { self.state.selection = selection }
+            (view as? ClearlineTextView)?.syncCellStyle()
+            EditorBridge.syncListTypingStyle(in: view)
+            refreshSelection()
+        }
+        func textViewDidChangeTypingAttributes(_ notification: Notification) { refreshSelection() }
+
+        private var pendingSelection = false
+        func refreshSelection() {
+            guard !updating, !pendingSelection else { return }
+            pendingSelection = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                pendingSelection = false
+                guard let view, state.editor.textView === view, state.editor.documentID == state.current?.id else { return }
+                let selection = view.selectedRange()
+                if state.selection != selection { state.selection = selection }
+                let style = view.isRichText ? EditorBridge.formatState(view) : RichFormatState()
+                if state.formatState != style { state.formatState = style }
+                let inTable = view.isRichText && view.textStorage.map { RichTable.block($0, at: selection.location) != nil } == true
+                if state.inRichTable != inTable { state.inRichTable = inTable }
+            }
+        }
+
+        func textView(_ view: NSTextView, shouldChangeTextInRanges ranges: [NSValue], replacementStrings strings: [String]?) -> Bool {
+            guard view.isRichText, let strings, let storage = view.textStorage,
+                  (view as? ClearlineTextView)?.editingStructure != true,
+                  view.undoManager?.isUndoing != true, view.undoManager?.isRedoing != true else { return true }
+            return ranges.count == strings.count && zip(ranges, strings).allSatisfy { item, replacement in
+                RichTable.allowsTyping(in: storage, range: item.rangeValue, replacement: replacement) &&
+                EditorBridge.permitsListTextChange(in: view, range: item.rangeValue, replacement: replacement)
+            }
+        }
+
+        func textView(_ view: NSTextView, doCommandBy selector: Selector) -> Bool {
+            guard view.isRichText, view.isEditable, !view.hasMarkedText() else { return false }
+            if (view as? ClearlineTextView)?.handleTableCommand(selector) == true { return true }
+            return state.editor.handleListCommand(selector, in: view)
         }
     }
 }
 
 final class ClearlineTextView: NSTextView, NSPopoverDelegate {
     weak var state: AppState?
+    var editingStructure = false
     private var contextSelection: NSRange?
     private var writingPopover: NSPopover?
     private var quickWritingSession: AISession?
     private var writingAnchor = NSRect.zero
+
+    override func paste(_ sender: Any?) {
+        guard isRichText else { super.paste(sender); return }
+        let board = NSPasteboard.general
+        if board.availableType(from: [.rtfd, .fileURL]) != nil {
+            state?.error = "Attachments cannot be saved in RTF. Use Paste and Match Style to paste only the text."
+            return
+        }
+        let location = selectedRange().location
+        let structured = textStorage.map { storage in
+            RichTable.block(storage, at: location) != nil || EditorBridge.listMarkerRange(in: storage, at: location) != nil
+        } ?? false
+        if let data = board.data(forType: .rtf) {
+            do {
+                let content = try RichContent.readRTF(data)
+                try pasteRichContent(content)
+            } catch { state?.error = error.localizedDescription }
+        } else if structured {
+            pasteAsPlainText(sender)
+        } else if board.availableType(from: [.string, .html]) != nil {
+            super.paste(sender)
+        } else {
+            state?.error = "Paste text or a table here. Images and attachments are unsupported."
+        }
+    }
+
+    override func pasteAsPlainText(_ sender: Any?) {
+        guard isRichText, let text = NSPasteboard.general.string(forType: .string) else {
+            super.pasteAsPlainText(sender)
+            return
+        }
+        insertText(RichTextConversion.normalizedLineEndings(text), replacementRange: selectedRange())
+    }
+
+    func pasteRichContent(_ content: NSAttributedString) throws {
+        try RichContent.validate(content)
+        guard let storage = textStorage, isEditable, !hasMarkedText() else { throw EditError.stale }
+        let range = selectedRange()
+        let value = NSMutableAttributedString(attributedString: content)
+        if RichTable.block(storage, at: range.location) != nil ||
+            EditorBridge.listMarkerRange(in: storage, at: range.location) != nil {
+            guard !content.string.contains(where: \.isNewline),
+                  let style = storage.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) else {
+                throw RichTextError.paste
+            }
+            value.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: value.length))
+        } else if content.length > 0 {
+            // A table or list needs its own paragraph on both sides of the paste.
+            let source = storage.string as NSString
+            let atStart = range.location == 0 || source.character(at: range.location - 1) == 10
+            let atEnd = NSMaxRange(range) == storage.length || source.character(at: NSMaxRange(range)) == 10
+            func structured(_ index: Int) -> Bool {
+                guard let p = content.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle else { return false }
+                return !p.textBlocks.isEmpty || !p.textLists.isEmpty
+            }
+            if !atStart && structured(0) { throw RichTable.TableError.location }
+            if !atEnd && !content.string.hasSuffix("\n") && structured(content.length - 1) { throw RichTable.TableError.location }
+        }
+        breakUndoCoalescing()
+        guard shouldChangeText(in: range, replacementString: value.string) else { throw RichTextError.paste }
+        storage.replaceCharacters(in: range, with: value)
+        setSelectedRange(NSRange(location: range.location + value.length, length: 0))
+        didChangeText()
+        undoManager?.setActionName("Paste")
+    }
 
     override func rightMouseDown(with event: NSEvent) {
         // AppKit can select the word under a right-click. Use the user's existing selection.
@@ -306,5 +453,9 @@ final class ClearlineTextView: NSTextView, NSPopoverDelegate {
     }()
     deinit { undoObservers.forEach { NotificationCenter.default.removeObserver($0) } }
     override var undoManager: UndoManager? { documentUndoManager }
-    override func unmarkText() { super.unmarkText(); state?.textChanged(string, richText: isRichText ? rtf(from: NSRange(location: 0, length: string.utf16.count)) : nil); state?.compositionEnded() }
+    override func unmarkText() {
+        super.unmarkText()
+        state?.capture(self)
+        state?.compositionEnded()
+    }
 }

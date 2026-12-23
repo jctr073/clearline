@@ -92,6 +92,13 @@ final class AISession: ObservableObject, Identifiable {
             applied = true
         } catch { self.error = error.localizedDescription }
     }
+    func unsafeReplacement(in state: AppState) -> Bool {
+        guard external == nil, !action.analysisOnly, let result,
+              let document = state.current, document.format == .rtf, document.id == documentID,
+              document.revision == revision else { return false }
+        return !state.editor.permitsReplacement(range.nsRange, with: result.text, in: document)
+    }
+
     func apply(state: AppState) {
         guard let result, !running, !applied else { return }
         do {
@@ -106,10 +113,11 @@ final class AISession: ObservableObject, Identifiable {
                     let edits = try result.suggestions(for: source).map { item -> Suggestion in
                         var moved = item; moved.range.location += range.location; return moved
                     }
-                    state.suggestions = EditEngine.resolve(state.suggestions + edits, in: document)
+                    state.suggestions = state.editor.safeSuggestions(state.suggestions + edits, in: document)
                 } else if action == .voice {
                     state.preferences.voiceProfile = result.explanation; state.preferencesChanged()
                 } else {
+                    guard !unsafeReplacement(in: state) else { throw RichTextError.structure }
                     let edit = Suggestion(revision: document.revision, category: .clarity, rule: "openai.rewrite", original: original, replacement: result.text, explanation: result.explanation, range: range, optional: true)
                     try EditEngine.validate(edit, in: document); state.recordRevision(document, force: true); try state.editor.apply([edit], document: document)
                 }
@@ -202,7 +210,7 @@ extension AppState {
             let proposals = try result.suggestions(for: document).filter { issue in
                 !LocalRules.protectedRanges(document.text, preferences: preferences).contains { NSIntersectionRange($0, issue.range.nsRange).length > 0 }
             }
-            suggestions = EditEngine.resolve(suggestions + proposals, in: document); status = "Ready"
+            suggestions = editor.safeSuggestions(suggestions + proposals, in: document); status = "Ready"
         } catch is CancellationError {} catch { status = "Cloud unavailable"; self.error = ProviderError.message(for: error, vendor: AIVendor.serving(preferences.model)) }
     }
 }

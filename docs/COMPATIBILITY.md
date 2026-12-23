@@ -15,6 +15,14 @@ Installed app versions were read from their actual bundle metadata on September 
 
 Default allowlisting of `com.apple.TextEdit` means only that a user can choose to try it after granting permission. It is **not** a pre-certified host.
 
+## Workspace document formats
+
+The workspace stores its documents in a local library. Rich text (RTF) is the default for new documents and exports. Markdown and plain text remain available as source documents through the File menu. Make Rich Text Copy converts supported Markdown or literal plain text in a separate library document. RTF and DOCX imports also create library copies. Export to DOCX uses the macOS converter and may lose text, list and table structure, or formatting. Plain text export discards formatting.
+
+Rich text supports basic inline and paragraph styles, list editing, and tables up to 20 columns and 200 body rows with a single paragraph per cell. Page layout, images/attachments, merged/nested cells, comments, and tracked changes are outside its scope. Copy provides RTF and text representations. Paste and Match Style uses text, and unsupported attachments are rejected. The workspace assistant applies uniform-style edits that preserve list and table boundaries. Complex mixed-format selections may require a smaller selection or copying a proposal for manual use.
+
+For workspace certification, exercise new RTF, Markdown and plain text documents from their creation commands, format and edit a rich document through toolbar/menu/keyboard, paste a spreadsheet with empty cells, edit and navigate tables and lists, undo and redo, then save, reopen and restore a revision. Check RTF export and reimport in TextEdit, DOCX conversion losses, and separate Markdown conversion alongside the untouched source. Repeat keyboard, VoiceOver, 420 pt center pane, light/dark mode, IME and zoom checks on macOS 14 and the current test Mac. Provider proposals should preserve a bold-word correction and refuse unsafe mixed formatting or structural replacements. These workspace checks are separate from the external Accessibility host tests below.
+
 ## Host test procedure
 
 Use new, unsent, disposable test documents. Do not test with real passwords, messages to other people, or sensitive documents. For browser tests, use a local ordinary textarea, a contenteditable field, and a password field separately; record the page/editor implementation rather than attributing all behavior to “Chrome.” No extension or DOM injection is part of Clearline.
