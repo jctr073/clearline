@@ -15,6 +15,9 @@ final class AppState: ObservableObject {
     @Published var paused = false
     @Published var ready = false
     @Published var selection = NSRange(location: 0, length: 0)
+    @Published var formatState = RichFormatState()
+    @Published var inRichTable = false
+    private var unsavedRichEdit = false
     @Published var metrics = TextMetrics("")
     @Published var showOnboarding = !UserDefaults.standard.bool(forKey: "onboarded")
     @Published var showSettings = false
@@ -77,11 +80,20 @@ final class AppState: ObservableObject {
             library = loaded.0
             preferences = try await store.loadPreferences()
             if library.documents.isEmpty {
-                let welcome = WritingDocument(title: "A little more clarity", text: "Good writing starts with a little space.\n\nThis is your place to think, draft, and find the right words. Clearline keeps your documents on this Mac and gives you useful feedback as you write.\n\nTry it for yourself\n\nIn order to make this introduction more concise, we can remove a few unnecessary words. There are  two spaces here, and this sentence has a mispelled word.\n\nYour words, your call\n\nReview a suggestion on the right. Accept what helps and dismiss what doesn't. Every change is yours to make—and yours to undo.\n\nWhen you're ready, connect OpenAI or Gemini in Settings for rewrites, new drafts, and a fresh perspective.")
+                let welcome = WritingDocument(title: "A little more clarity", text: "Good writing starts with a little space.\n\nThis is your place to think, draft, and find the right words. Clearline keeps your documents on this Mac and gives you useful feedback as you write.\n\nTry it for yourself\n\nIn order to make this introduction more concise, we can remove a few unnecessary words. There are  two spaces here, and this sentence has a mispelled word.\n\nYour words, your call\n\nReview a suggestion on the right. Accept what helps and dismiss what doesn't. Every change is yours to make—and yours to undo.\n\nWhen you're ready, connect OpenAI or Gemini in Settings for rewrites, new drafts, and a fresh perspective.", format: .rtf)
                 library.documents = [welcome]; library.selectedID = welcome.id
             }
             if current == nil { library.selectedID = library.documents.first?.id }
             ready = true; saveStatus = loaded.recovered ? "Recovered from backup" : "Saved on this Mac"
+            #if DEBUG
+            // A temporary library alone doesn't isolate Keychain or global shortcuts.
+            let environment = ProcessInfo.processInfo.environment
+            if environment["CLEARLINE_DATA_DIR"] != nil, environment["CLEARLINE_LOCAL_STARTUP"] == "1" {
+                scheduleAnalysis(allowCloud: false)
+                scheduleSave()
+                return
+            }
+            #endif
             vendorKeys = Set(AIVendor.allCases.filter { (try? KeychainCredential.read($0)) != nil })
             crossApp = CrossAppController(state: self)
             crossApp?.configure()
@@ -90,12 +102,12 @@ final class AppState: ObservableObject {
         } catch { self.error = "Could not open the library: \(error.localizedDescription)"; status = "Unavailable" }
     }
     func select(_ id: UUID) {
-        guard library.selectedID != id else { return }
+        guard library.selectedID != id, canLeaveEditor() else { return }
         library.selectedID = id; selection = NSRange(location: 0, length: 0)
         dismissed.removeAll(); scheduleAnalysis(); scheduleSave()
     }
-    func newDocument(text: String = "", title: String = "Untitled", format: DocumentFormat = .md, richText: Data? = nil) {
-        guard ready else { return }
+    func newDocument(text: String = "", title: String = "Untitled", format: DocumentFormat = .rtf, richText: Data? = nil) {
+        guard ready, canLeaveEditor() else { return }
         var doc = WritingDocument(title: title, text: text, format: format); doc.richText = richText
         library.documents.append(doc); select(doc.id)
     }
@@ -105,6 +117,7 @@ final class AppState: ObservableObject {
     }
     func duplicate(_ document: WritingDocument) { newDocument(text: document.text, title: document.title + " copy", format: document.format, richText: document.richText) }
     func delete(_ document: WritingDocument) {
+        guard canLeaveEditor() else { return }
         library.documents.removeAll { $0.id == document.id }; library.revisions.removeAll { $0.document.id == document.id }
         if library.selectedID == document.id { library.selectedID = library.documents.first?.id }
         purgeOnSave = true; scheduleSave(); scheduleAnalysis()
@@ -119,18 +132,45 @@ final class AppState: ObservableObject {
             lastHistory[document.id] = Date()
         }
     }
-    func textChanged(_ text: String, richText: Data?) {
+    func canLeaveEditor() -> Bool {
+        if unsavedRichEdit { error = RichTextError.failed.localizedDescription }
+        return !unsavedRichEdit
+    }
+
+    func capture(_ view: NSTextView) {
+        guard editor.textView === view, let document = current, editor.documentID == document.id,
+              !view.hasMarkedText(), view.isEditable, let storage = view.textStorage else { return }
+        do {
+            let rich = document.format == .rtf ? try RichContent.encode(storage) : nil
+            if unsavedRichEdit {
+                unsavedRichEdit = false
+                saveStatus = "Saving…"
+                scheduleSave()
+            }
+            textChanged(storage.string, richText: rich)
+        } catch {
+            saveTask?.cancel()
+            analysisTask?.cancel()
+            suggestions = []
+            saveStatus = "Save failed"
+            if !unsavedRichEdit { self.error = error.localizedDescription + " Undo the change or copy your text to recover it." }
+            unsavedRichEdit = true
+        }
+    }
+
+    private func textChanged(_ text: String, richText: Data?) {
         guard let index = library.documents.firstIndex(where: { $0.id == library.selectedID }) else { return }
         let old = library.documents[index]
-        guard old.text != text || old.richText != richText else { return }
+        let textEdited = !old.text.utf16.elementsEqual(text.utf16)
+        guard textEdited || old.richText != richText else { return }
         recordRevision(old)
         library.documents[index].update(text: text, richText: richText)
-        dismissed.removeAll(); suggestions = []; saveStatus = "Saving…"; scheduleSave(); scheduleAnalysis()
+        dismissed.removeAll(); suggestions = []; saveStatus = "Saving…"; scheduleSave(); scheduleAnalysis(allowCloud: textEdited)
     }
     func compositionBegan() { analysisTask?.cancel(); suggestions = []; status = "Waiting for input" }
     func compositionEnded() { scheduleAnalysis() }
     func scheduleSave() {
-        guard ready else { return }
+        guard ready, !unsavedRichEdit else { return }
         saveTask?.cancel()
         saveTask = Task {
             do {
@@ -138,12 +178,19 @@ final class AppState: ObservableObject {
                 try Task.checkCancellation()
                 let snapshot = library, purge = purgeOnSave
                 try await store.save(snapshot, purgeBackup: purge)
+                guard !Task.isCancelled else { return }
                 if purge { purgeOnSave = false }
                 saveStatus = "Saved on this Mac"
             } catch is CancellationError {} catch { self.error = "Autosave failed: \(error.localizedDescription)"; saveStatus = "Save failed" }
         }
     }
-    func flush() async throws { saveTask?.cancel(); try await store.save(library, purgeBackup: purgeOnSave); try await store.savePreferences(preferences) }
+    func flush() async throws {
+        if unsavedRichEdit, let view = editor.textView { capture(view) }
+        guard !unsavedRichEdit else { throw RichTextError.failed }
+        saveTask?.cancel()
+        try await store.save(library, purgeBackup: purgeOnSave)
+        try await store.savePreferences(preferences)
+    }
     func preferencesChanged(reanalyze: Bool = true) {
         preferencesTask?.cancel()
         let snapshot = preferences
@@ -153,11 +200,20 @@ final class AppState: ObservableObject {
         }
         if reanalyze { scheduleAnalysis() }
     }
-    func scheduleAnalysis() {
+    func scheduleAnalysis(allowCloud: Bool = true) {
         analysisTask?.cancel(); suggestions = []; selectedIssue = nil
         let generation = UUID(); analysisGeneration = generation
         guard let document = current else { status = "Ready"; metrics = TextMetrics(""); return }
-        guard !paused else { status = "Paused"; return }
+        guard !paused else {
+            status = "Paused"
+            analysisTask = Task {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
+                let counts = await Task.detached(priority: .utility) { TextMetrics(document.text) }.value
+                if !Task.isCancelled { metrics = counts }
+            }
+            return
+        }
         let prefs = preferences
         status = "Checking"
         analysisTask = Task {
@@ -169,10 +225,10 @@ final class AppState: ObservableObject {
                 let native = await spelling.analyze(document, preferences: prefs)
                 try Task.checkCancellation()
                 guard analysisGeneration == generation, current?.id == document.id, current?.revision == document.revision else { return }
-                suggestions = EditEngine.resolve(native + local.0, in: document).filter { !dismissed.contains($0.dismissalKey) }
+                suggestions = editor.safeSuggestions(native + local.0, in: document).filter { !dismissed.contains($0.dismissalKey) }
                 metrics = local.1
                 status = spelling.engineLanguage(prefs.language) != nil ? "Ready" : "Spelling unavailable"
-                if prefs.cloudAutomatic && hasKey && !document.text.isEmpty { await analyzeCloud(document, generation: generation) }
+                if allowCloud && prefs.cloudAutomatic && hasKey && !document.text.isEmpty { await analyzeCloud(document, generation: generation) }
             } catch is CancellationError {} catch { status = "Error"; self.error = error.localizedDescription }
         }
     }
@@ -199,7 +255,8 @@ final class AppState: ObservableObject {
     func restore(_ revision: Revision) {
         guard let document = current, document.id == revision.document.id else { return }
         recordRevision(document, force: true)
-        editor.replaceAll(revision.document.text, richText: revision.document.richText, action: "Restore revision")
+        do { try editor.replaceAll(revision.document.text, richText: revision.document.richText, action: "Restore revision") }
+        catch { self.error = error.localizedDescription }
     }
     func deleteHistory() { guard let id = current?.id else { return }; library.revisions.removeAll { $0.document.id == id }; purgeOnSave = true; scheduleSave() }
 }

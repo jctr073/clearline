@@ -141,13 +141,25 @@ public struct MarkdownTable: Equatable, Sendable {
     }
     public enum ImportError: String, Error, LocalizedError {
         case empty = "The clipboard has no tab-separated text. Copy cells from a spreadsheet first."
-        case multiline = "A pasted cell contains a line break. Markdown table cells must stay on one line. Remove the line breaks and paste again."
+        case multiline = "A pasted cell contains a line break. Table cells must stay on one line. Remove the line breaks and paste again."
         case malformed = "The pasted data has an unclosed quoted cell."
         case tooLarge = "The table editor supports up to 20 columns and 200 body rows."
         public var errorDescription: String? { rawValue }
     }
     /// Handles spreadsheet quoting and trailing empty cells without silently discarding data.
     public static func spreadsheet(_ text: String, firstRowIsHeader: Bool) throws -> MarkdownTable {
+        let records = try spreadsheetCells(text, firstRowIsHeader: firstRowIsHeader)
+        let escaped = records.map { row in row.map { value in
+            value.reduce(into: "") { output, character in
+                if "\\`*_[]<>|&".contains(character) { output.append("\\") }
+                output.append(character)
+            }
+        } }
+        return MarkdownTable(header: escaped[0], rows: Array(escaped.dropFirst()), alignments: Array(repeating: .left, count: escaped[0].count))
+    }
+
+    /// A rectangular grid including the header. Only the Markdown writer escapes punctuation.
+    public static func spreadsheetCells(_ text: String, firstRowIsHeader: Bool) throws -> [[String]] {
         guard !text.isEmpty else { throw ImportError.empty }
         let characters = Array(text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n"))
         var records: [[String]] = [], record: [String] = [], cell = "", quoted = false, index = 0
@@ -167,13 +179,8 @@ public struct MarkdownTable: Equatable, Sendable {
         guard !records.flatMap({ $0 }).contains(where: { $0.contains("\n") }) else { throw ImportError.multiline }
         let columns = records.map(\.count).max() ?? 1
         guard columns <= 20, records.count <= (firstRowIsHeader ? 201 : 200) else { throw ImportError.tooLarge }
-        // Spreadsheet content is literal text; Markdown typed in the grid remains Markdown.
-        records = records.map { row in row.map { value in
-            value.reduce(into: "") { output, character in
-                if "\\`*_[]<>|&".contains(character) { output.append("\\") }; output.append(character)
-            }
-        } + Array(repeating: "", count: columns - row.count) }
-        let header = firstRowIsHeader ? records.removeFirst() : (1...columns).map { "Column \($0)" }
-        return MarkdownTable(header: header, rows: records, alignments: Array(repeating: .left, count: columns))
+        records = records.map { $0 + Array(repeating: "", count: columns - $0.count) }
+        if !firstRowIsHeader { records.insert((1...columns).map { "Column \($0)" }, at: 0) }
+        return records
     }
 }

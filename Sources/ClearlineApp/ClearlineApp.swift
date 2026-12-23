@@ -17,8 +17,16 @@ struct ClearlineApp: App {
                 Button("Redo") { state.activeUndoManager?.redo() }.keyboardShortcut("z", modifiers: [.command, .shift])
                     .disabled(state.activeUndoManager?.canRedo != true)
             }
+            CommandGroup(after: .pasteboard) {
+                Button("Paste and Match Style") {
+                    NSApp.sendAction(#selector(NSTextView.pasteAsPlainText(_:)), to: nil, from: nil)
+                }.keyboardShortcut("v", modifiers: [.command, .option, .shift])
+                    .disabled(state.current?.format != .rtf)
+            }
             CommandGroup(replacing: .newItem) {
-                Button("New document") { state.newDocument(); showMain() }.keyboardShortcut("n")
+                Button("New document") { state.newDocument(format: .rtf); showMain() }.keyboardShortcut("n")
+                Button("New Markdown Document") { state.newDocument(format: .md); showMain() }
+                Button("New Plain Text Document") { state.newDocument(format: .txt); showMain() }
                 Button("Import…") { state.importDocument() }.keyboardShortcut("o")
                 Button("Export…") { state.exportDocument() }.keyboardShortcut("e", modifiers: [.command, .shift])
             }
@@ -28,14 +36,21 @@ struct ClearlineApp: App {
                     .keyboardShortcut("p", modifiers: [.command, .shift])
                     .disabled(state.current?.format != .md)
             }
+            CommandMenu("Format") {
+                RichFormatMenu(state: state, shortcuts: true).disabled(state.current?.format != .rtf)
+            }
             CommandMenu("Table") {
-                Button("Insert or Edit Table…") { state.openTable() }
-                    .keyboardShortcut("t", modifiers: [.command, .option])
-                    .disabled(state.current?.format != .md || state.isMarkdownPreview || state.tableSession != nil)
-                Menu("Paste as Table") {
-                    Button("Use First Row as Headers…") { state.openTable(paste: true) }
-                    Button("Generate Column Headers…") { state.openTable(paste: true, firstRowIsHeader: false) }
-                }.disabled(state.current?.format != .md || state.isMarkdownPreview || state.tableSession != nil)
+                if state.current?.format == .rtf {
+                    RichTableMenu(state: state, shortcut: true)
+                } else {
+                    Button("Insert or Edit Table…") { state.openTable() }
+                        .keyboardShortcut("t", modifiers: [.command, .option])
+                        .disabled(state.current?.format != .md || state.isMarkdownPreview || state.tableSession != nil)
+                    Menu("Paste as Table") {
+                        Button("Use First Row as Headers…") { state.openTable(paste: true) }
+                        Button("Generate Column Headers…") { state.openTable(paste: true, firstRowIsHeader: false) }
+                    }.disabled(state.current?.format != .md || state.isMarkdownPreview || state.tableSession != nil)
+                }
             }
             CommandMenu("Writing") {
                 Button("Quick edit…") { (state.editor.textView as? ClearlineTextView)?.quickEdit() }.keyboardShortcut("k")
@@ -56,7 +71,7 @@ struct ClearlineApp: App {
         }
         MenuBarExtra(Brand.name, systemImage: "text.alignleft") {
             Button("Open \(Brand.name)") { showMain() }
-            Button("New document") { state.newDocument(); showMain() }
+            Button("New document") { state.newDocument(format: .rtf); showMain() }
             Button("Assist selected text") { state.crossApp?.capture() }
             Divider()
             Button(state.paused ? "Resume checking" : "Pause checking") { state.togglePause() }

@@ -36,8 +36,8 @@ struct AIReviewView: View {
                     if !state.hasKey {
                         HStack { Text("Connect an OpenAI or Gemini key to use these tools."); Spacer(); Button("Open Settings") { close(); state.showSettings = true } }.font(.caption).padding(12).background(Palette.teal.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
                     }
-                    if session.documentID != nil && state.current?.format == .rtf {
-                        Label("A rewrite may flatten formatting inside the selected passage. Formatting outside it is preserved.", systemImage: "textformat").font(.caption).foregroundStyle(.secondary)
+                    if session.unsafeReplacement(in: state) {
+                        Label(RichTextError.structure.localizedDescription, systemImage: "textformat").font(.caption).foregroundStyle(.secondary)
                     }
                     HStack {
                         Text("ORIGINAL · \(session.original.count) CHARACTERS").font(.system(size: 9, weight: .semibold)).tracking(1.2).foregroundStyle(.secondary)
@@ -89,7 +89,7 @@ struct AIReviewView: View {
                                     session.apply(state: state)
                                     if session.applied { close() }
                                 }
-                                    .disabled(session.stale || session.applied)
+                                    .disabled(session.stale || session.applied || session.unsafeReplacement(in: state))
                             }
                         }
                     }

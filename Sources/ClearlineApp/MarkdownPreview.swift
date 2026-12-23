@@ -68,6 +68,28 @@ struct MarkdownPreview: NSViewRepresentable {
 
 @MainActor
 enum MarkdownRenderer {
+    static func makeTable(columns: Int) -> NSTextTable {
+        let table = NSTextTable()
+        table.numberOfColumns = columns
+        table.layoutAlgorithm = .fixedLayoutAlgorithm
+        table.collapsesBorders = true
+        table.hidesEmptyCells = false
+        table.setContentWidth(100, type: .percentageValueType)
+        return table
+    }
+
+    static func tableCell(table: NSTextTable, row: Int, column: Int) -> NSTextTableBlock {
+        let cell = NSTextTableBlock(table: table, startingRow: row, rowSpan: 1, startingColumn: column, columnSpan: 1)
+        cell.setContentWidth(100 / CGFloat(max(1, table.numberOfColumns)), type: .percentageValueType)
+        cell.setWidth(8, type: .absoluteValueType, for: .padding)
+        cell.setWidth(0.5, type: .absoluteValueType, for: .border)
+        cell.setBorderColor(.separatorColor)
+        cell.verticalAlignment = .topAlignment
+        if row == 0 { cell.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.10) }
+        else if row.isMultiple(of: 2) { cell.backgroundColor = NSColor.quaternaryLabelColor.withAlphaComponent(0.05) }
+        return cell
+    }
+
     static func render(_ source: String, textSize: Double) -> NSAttributedString {
         let base: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: textSize), .foregroundColor: NSColor.labelColor]
         // Foundation omits empty cell runs. Give them a zero-width layout placeholder
@@ -155,21 +177,11 @@ enum MarkdownRenderer {
                     let table: NSTextTable
                     if let existing = tables[component.identity] { table = existing }
                     else {
-                        table = NSTextTable(); table.numberOfColumns = columns.count
-                        table.layoutAlgorithm = .fixedLayoutAlgorithm
-                        table.collapsesBorders = true; table.hidesEmptyCells = false
-                        table.setContentWidth(100, type: .percentageValueType)
+                        table = makeTable(columns: columns.count)
                         tables[component.identity] = table
                     }
-                    let cell = tableCells[block ?? -1] ?? NSTextTableBlock(table: table, startingRow: rowIndex, rowSpan: 1, startingColumn: columnIndex, columnSpan: 1)
+                    let cell = tableCells[block ?? -1] ?? tableCell(table: table, row: rowIndex, column: columnIndex)
                     tableCells[block ?? -1] = cell
-                    cell.setContentWidth(100 / CGFloat(max(1, columns.count)), type: .percentageValueType)
-                    cell.setWidth(8, type: .absoluteValueType, for: .padding)
-                    cell.setWidth(0.5, type: .absoluteValueType, for: .border)
-                    cell.setBorderColor(.separatorColor)
-                    cell.verticalAlignment = .topAlignment
-                    if rowIndex == 0 { cell.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.10) }
-                    else if rowIndex.isMultiple(of: 2) { cell.backgroundColor = NSColor.quaternaryLabelColor.withAlphaComponent(0.05) }
                     paragraph.textBlocks = [cell]
                     paragraph.paragraphSpacing = 0; paragraph.lineSpacing = 3
                     paragraph.headIndent = 0; paragraph.firstLineHeadIndent = 0

@@ -20,7 +20,7 @@ struct QuickWritingView: View {
     }
     private var canReplace: Bool {
         session.result != nil && (!session.action.analysisOnly || session.action == .analyze)
-            && !stale && !session.running && !session.applied
+            && !stale && !session.running && !session.applied && !session.unsafeReplacement(in: state)
     }
     private var compact: Bool {
         quickEdit && session.result == nil && !session.running && session.error == nil
@@ -91,6 +91,9 @@ struct QuickWritingView: View {
                 }
             } else if needsInstructions && !quickEdit {
                 Text(session.action == .translate ? "Enter a target language below." : "Describe how you’d like to rewrite this text.")
+            }
+            if session.unsafeReplacement(in: state) {
+                Label(RichTextError.structure.localizedDescription, systemImage: "textformat").font(.caption)
             }
             if stale { Label("The document changed. Start again from the right-click menu.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
             if let error = session.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }

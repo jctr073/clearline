@@ -49,7 +49,7 @@ struct WorkspaceView: View {
                 Text(Brand.name).font(.system(size: 22, weight: .semibold, design: .rounded)).tracking(-0.7)
             }.padding(.top, 30).padding(.bottom, 28)
             Text("A LITTLE SPACE TO THINK").font(.system(size: 9, weight: .semibold)).tracking(1.8).foregroundStyle(.white.opacity(0.48)).padding(.bottom, 20)
-            Button { state.newDocument() } label: {
+            Button { state.newDocument(format: .rtf) } label: {
                 HStack { Image(systemName: "plus"); Text("New document"); Spacer(); Text("⌘N").font(.caption).opacity(0.6) }.font(.system(size: 12, weight: .medium)).padding(12).background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
             }.buttonStyle(.plain).disabled(!state.ready)
             HStack { Image(systemName: "magnifyingglass").foregroundStyle(.white.opacity(0.5)); TextField("Search your writing", text: $state.search).textFieldStyle(.plain).font(.system(size: 12)) }.padding(.vertical, 18)
@@ -89,6 +89,13 @@ struct WorkspaceView: View {
                 Menu {
                     Button("Import text, Markdown, RTF, or DOCX…") { state.importDocument() }
                     Button("Export…") { state.exportDocument() }.disabled(state.current == nil)
+                    if let document = state.current {
+                        if document.format != .rtf {
+                            Button("Make Rich Text Copy…") { state.makeRichTextCopy() }
+                        } else if state.editor.textView?.isEditable == false {
+                            Button("Recover Plain Text Copy…") { state.recoverPlainCopy() }
+                        }
+                    }
                     Button("Copy full document") { state.editor.copyAll() }.disabled(state.current == nil)
                     Button("Copy selected text") { state.editor.copySelection() }.disabled(state.selection.length == 0)
                     Button("Revision history…") { state.showHistory = true }.disabled(state.current == nil)
@@ -103,26 +110,17 @@ struct WorkspaceView: View {
                         Label(state.saveStatus, systemImage: state.saveStatus == "Save failed" ? "exclamationmark.triangle" : "checkmark.icloud").font(.system(size: 10)).foregroundStyle(.secondary)
                     }
                     TextField("Untitled", text: Binding(get: { state.current?.title ?? "" }, set: { state.rename($0) })).textFieldStyle(.plain).font(.system(size: 31, weight: .semibold, design: .serif)).accessibilityLabel("Document title")
-                    HStack(spacing: 4) {
-                        ForEach([("heading", "textformat.size"), ("bold", "bold"), ("italic", "italic"), ("list", "list.bullet"), ("link", "link")], id: \.0) { item in
-                            Button { state.editor.format(item.0, document: document) } label: { Image(systemName: item.1).frame(width: 28, height: 26) }.buttonStyle(.plain).help("Insert \(item.0)").accessibilityLabel("Insert \(item.0)")
-                                .disabled(document.format == .txt || state.isMarkdownPreview)
-                        }
-                        if document.format == .md {
-                            Button { state.openTable() } label: { Image(systemName: "tablecells").frame(width: 28, height: 26) }
-                                .buttonStyle(.plain).help("Insert or edit table").accessibilityLabel("Insert or edit table")
-                                .disabled(state.isMarkdownPreview)
-                        }
-                        Spacer()
-                        if document.format == .md {
-                            Picker("Markdown view", selection: $state.showMarkdownPreview) {
-                                Text("Edit").tag(false)
-                                Text("Preview").tag(true)
-                            }.pickerStyle(.segmented).labelsHidden().frame(width: 140)
-                                .help("Switch between Markdown source and preview · ⇧⌘P")
-                        }
-                        Button { state.showHistory = true } label: { Image(systemName: "clock.arrow.circlepath").frame(width: 26, height: 26) }.buttonStyle(.plain).help("Revision history")
-                    }.foregroundStyle(.secondary).font(.system(size: 12))
+                    if document.format == .rtf {
+                        RichToolbar(state: state, document: document)
+                    } else if document.format == .md {
+                        markdownToolbar(document)
+                    } else {
+                        HStack {
+                            Spacer()
+                            Button { state.showHistory = true } label: { Image(systemName: "clock.arrow.circlepath").frame(width: 26, height: 26) }
+                                .buttonStyle(.plain).help("Revision history").accessibilityLabel("Revision history")
+                        }.foregroundStyle(.secondary).font(.system(size: 12))
+                    }
                 }.padding(.horizontal, 38).padding(.top, 33).padding(.bottom, 12)
                 ZStack {
                     // Keep the editor mounted so preview never resets selection or undo history.
@@ -140,10 +138,30 @@ struct WorkspaceView: View {
                 Spacer()
                 Image(systemName: "square.and.pencil").font(.system(size: 40, weight: .ultraLight)).foregroundStyle(Palette.teal)
                 Text("A fresh page awaits.").font(.system(size: 26, design: .serif)).padding(12)
-                Button("Create a document") { state.newDocument() }.buttonStyle(.borderedProminent).disabled(!state.ready)
+                Button("Create a document") { state.newDocument(format: .rtf) }.buttonStyle(.borderedProminent).disabled(!state.ready)
                 Spacer()
             }
         }.background(Palette.paper)
+    }
+    private func markdownToolbar(_ document: WritingDocument) -> some View {
+        HStack(spacing: 2) {
+            ForEach([("heading", "textformat.size"), ("bold", "bold"), ("italic", "italic"), ("list", "list.bullet"), ("link", "link")], id: \.0) { item in
+                Button { state.editor.format(item.0, document: document) } label: { Image(systemName: item.1).frame(width: 26, height: 26) }
+                    .buttonStyle(.plain).help("Insert \(item.0)").accessibilityLabel("Insert \(item.0)")
+                    .disabled(state.isMarkdownPreview)
+            }
+            Button { state.openTable() } label: { Image(systemName: "tablecells").frame(width: 26, height: 26) }
+                .buttonStyle(.plain).help("Insert or edit table").accessibilityLabel("Insert or edit table")
+                .disabled(state.isMarkdownPreview)
+            Spacer(minLength: 2)
+            Picker("Markdown view", selection: $state.showMarkdownPreview) {
+                Text("Edit").tag(false)
+                Text("Preview").tag(true)
+            }.pickerStyle(.segmented).labelsHidden().frame(width: 128)
+                .help("Switch between Markdown source and preview · ⇧⌘P")
+            Button { state.showHistory = true } label: { Image(systemName: "clock.arrow.circlepath").frame(width: 26, height: 26) }
+                .buttonStyle(.plain).help("Revision history").accessibilityLabel("Revision history")
+        }.foregroundStyle(.secondary).font(.system(size: 12))
     }
     private func editorFooter(fullMetrics: Bool) -> some View {
         HStack(spacing: 18) {
