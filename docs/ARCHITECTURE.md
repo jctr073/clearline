@@ -61,7 +61,7 @@ Voice samples are used only when the user chooses Describe voice. Only the edita
 
 ## Reviews
 
-The engine for drafting professional reviews is in `ClearlineCore`; no screen uses it yet. `ReviewKind` lists peer, self, and manager reviews, and only peer has questions. Question and value IDs are saved with answers and must stay stable when wording changes.
+The engine for drafting professional reviews is in `ClearlineCore`. `ReviewDesk` holds the screen's state and `ReviewsView` displays it. The document editor stays mounted but hidden behind the screen, so its selection and undo history survive and an accepted review can be appended through the normal editor path. Document commands are disabled while Reviews is open. `ReviewKind` lists peer, self, and manager reviews, and only peer has questions. Question and value IDs are saved with answers and must stay stable when wording changes.
 
 `ReviewPrompt` drafts every question in one request, or adjusts one answer. SBI and Freeform change the prompt, not the saved format. A draft that skips, repeats, or invents a question or value is rejected. The prompt asks for gaps to be listed instead of filled in. Evidence must be a passage from the notes; anything else is cleared locally. `ReviewCheck.unsupportedNumbers` finds numbers that are absent from the notes. These checks cannot prove a comment is accurate.
 

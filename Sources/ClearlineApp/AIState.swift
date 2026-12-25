@@ -75,20 +75,12 @@ final class AISession: ObservableObject, Identifiable {
     private func receiveProgress(_ count: Int, operation: UUID) { if generation == operation { received = count } }
     var isReadOnlyCapture: Bool { external?.canReplace == false }
     func canAppendToWorkspace(state: AppState) -> Bool {
-        guard isReadOnlyCapture, let document = state.current, state.editor.documentID == document.id,
-              let view = state.editor.textView else { return false }
-        return view.isEditable && view.string == document.text && !view.hasMarkedText()
+        isReadOnlyCapture && state.canAppend
     }
     func appendToWorkspace(state: AppState, documentID: UUID) {
         guard let result, !running, !applied, isReadOnlyCapture else { return }
         do {
-            guard canAppendToWorkspace(state: state), let document = state.current, document.id == documentID else { throw EditError.stale }
-            let separator = document.text.isEmpty || document.text.hasSuffix("\n\n") ? "" : document.text.hasSuffix("\n") ? "\n" : "\n\n"
-            let edit = Suggestion(revision: document.revision, category: .clarity, rule: "openai.append", original: "", replacement: separator + result.text, explanation: result.explanation, range: UTF16Range(document.text.utf16.count, 0), optional: true)
-            try EditEngine.validate(edit, in: document)
-            state.recordRevision(document, force: true)
-            try state.editor.apply([edit], document: document)
-            state.editor.textView?.undoManager?.setActionName("Append proposal")
+            try state.append(result.text, to: documentID, explanation: result.explanation, actionName: "Append proposal")
             applied = true
         } catch { self.error = error.localizedDescription }
     }
@@ -129,6 +121,21 @@ final class AISession: ObservableObject, Identifiable {
 }
 
 extension AppState {
+    /// The open document matches the editor and can take text at its end.
+    var canAppend: Bool {
+        guard let document = current, editor.documentID == document.id, let view = editor.textView else { return false }
+        return view.isEditable && view.string == document.text && !view.hasMarkedText()
+    }
+    /// Adds text as new paragraphs at the end of the open document, as one undoable change.
+    func append(_ text: String, to documentID: UUID, explanation: String, actionName: String) throws {
+        guard canAppend, let document = current, document.id == documentID else { throw EditError.stale }
+        let separator = document.text.isEmpty || document.text.hasSuffix("\n\n") ? "" : document.text.hasSuffix("\n") ? "\n" : "\n\n"
+        let edit = Suggestion(revision: document.revision, category: .clarity, rule: "openai.append", original: "", replacement: separator + text, explanation: explanation, range: UTF16Range(document.text.utf16.count, 0), optional: true)
+        try EditEngine.validate(edit, in: document)
+        recordRevision(document, force: true)
+        try editor.apply([edit], document: document)
+        editor.textView?.undoManager?.setActionName(actionName)
+    }
     func setWritingAction(_ action: WritingAction, session: AISession) {
         session.action = action
         preferences.writingAction = action
@@ -152,17 +159,23 @@ extension AppState {
     }
     /// Routes a request to the vendor that serves `model`, using that vendor's key.
     func makeProvider(model: String) throws -> any WritingProvider {
+        // The Agents SDK runtime is OpenAI-only.
+        if AIVendor.serving(model) == .openAI && preferences.useAgentService {
+            guard let key = try KeychainCredential.read(.openAI) else { throw ProviderError.missingKey }
+            return AgentProcessProvider(key: key, onUsage: usageReport)
+        }
+        return try makeNativeProvider(model: model)
+    }
+    private var usageReport: @Sendable (String, TokenUsage) async -> Void {
+        { [weak self] model, usage in await self?.recordUsage(model: model, usage: usage) }
+    }
+    /// Reviews always use this: the Agents SDK runtime supports only the writing tools' result format.
+    func makeNativeProvider(model: String) throws -> any WritingProvider & StructuredProvider {
         let vendor = AIVendor.serving(model)
         guard let key = try KeychainCredential.read(vendor) else { throw ProviderError.missingKey }
-        let report: @Sendable (String, TokenUsage) async -> Void = { [weak self] model, usage in
-            await self?.recordUsage(model: model, usage: usage)
-        }
         switch vendor {
-        case .gemini: return GeminiProvider(key: key, onUsage: report)
-        case .openAI:
-            // The Agents SDK runtime is OpenAI-only.
-            if preferences.useAgentService { return AgentProcessProvider(key: key, onUsage: report) }
-            return OpenAIProvider(key: key, onUsage: report)
+        case .gemini: return GeminiProvider(key: key, onUsage: usageReport)
+        case .openAI: return OpenAIProvider(key: key, onUsage: usageReport)
         }
     }
     /// Loads models from every vendor with a key. One vendor failing keeps the other's models.

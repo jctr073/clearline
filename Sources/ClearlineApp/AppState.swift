@@ -24,9 +24,12 @@ final class AppState: ObservableObject {
     @Published var showHistory = false
     @Published var tableSession: MarkdownTableSession?
     var activeUndoManager: UndoManager? {
-        tableSession == nil ? editor.textView?.undoManager : NSApp.keyWindow?.firstResponder?.undoManager
+        tableSession == nil && !showReviews ? editor.textView?.undoManager : NSApp.keyWindow?.firstResponder?.undoManager
     }
     @Published var showMarkdownPreview = false
+    /// The Reviews screen covers the document, which stays loaded behind it.
+    @Published var showReviews = false
+    let reviews: ReviewDesk
     var isMarkdownPreview: Bool { showMarkdownPreview && current?.format == .md }
     var workspaceZoom: Double { WorkspaceZoom.clamped(preferences.workspaceZoom) }
     func setWorkspaceZoom(_ value: Double) {
@@ -64,8 +67,11 @@ final class AppState: ObservableObject {
         let root = directory ?? override.map { URL(fileURLWithPath: $0) } ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent(Brand.name)
         store = DocumentStore(directory: root)
         usageStore = UsageStore(directory: root)
+        reviews = ReviewDesk(store: ReviewStore(directory: root))
+        reviews.state = self
         editor.showSource = { [weak self] in
             self?.showMarkdownPreview = false
+            self?.showReviews = false
             self?.editor.textView?.enclosingScrollView?.isHidden = false
         }
         if autoload { Task { await refreshUsage(); await load() } }
@@ -79,6 +85,7 @@ final class AppState: ObservableObject {
             let loaded = try await store.load()
             library = loaded.0
             preferences = try await store.loadPreferences()
+            await reviews.load()
             if library.documents.isEmpty {
                 let welcome = WritingDocument(title: "A little more clarity", text: "Good writing starts with a little space.\n\nThis is your place to think, draft, and find the right words. Clearline keeps your documents on this Mac and gives you useful feedback as you write.\n\nTry it for yourself\n\nIn order to make this introduction more concise, we can remove a few unnecessary words. There are  two spaces here, and this sentence has a mispelled word.\n\nYour words, your call\n\nReview a suggestion on the right. Accept what helps and dismiss what doesn't. Every change is yours to make—and yours to undo.\n\nWhen you're ready, connect OpenAI or Gemini in Settings for rewrites, new drafts, and a fresh perspective.", format: .rtf)
                 library.documents = [welcome]; library.selectedID = welcome.id
@@ -102,7 +109,9 @@ final class AppState: ObservableObject {
         } catch { self.error = "Could not open the library: \(error.localizedDescription)"; status = "Unavailable" }
     }
     func select(_ id: UUID) {
-        guard library.selectedID != id, canLeaveEditor() else { return }
+        guard library.selectedID != id else { showReviews = false; return }
+        guard canLeaveEditor() else { return }
+        showReviews = false
         library.selectedID = id; selection = NSRange(location: 0, length: 0)
         dismissed.removeAll(); scheduleAnalysis(); scheduleSave()
     }
@@ -190,6 +199,7 @@ final class AppState: ObservableObject {
         saveTask?.cancel()
         try await store.save(library, purgeBackup: purgeOnSave)
         try await store.savePreferences(preferences)
+        try await reviews.flush()
     }
     func preferencesChanged(reanalyze: Bool = true) {
         preferencesTask?.cancel()
