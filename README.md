@@ -75,6 +75,21 @@ Create a rich text document with **⌘N**, paste or type, and review actual macO
 - macOS keyboard input can still honor the user's double-space-to-period setting. Import/export does not perform this substitution.
 - Pause stops analysis and invalidates cross-app capture; typing and document management remain available.
 
+## Write a review
+
+Open **Reviews** in the sidebar to turn rough notes into a professional review for a form such as Lattice. Peer reviews are available now; Self and Manager are planned.
+
+1. Enter who you're reviewing and paste your notes in any order. Guidance is optional and steers emphasis and tone.
+2. Choose **SBI** (situation, behavior, impact; the default) or **Freeform**.
+3. Choose a model and effort at the top. Reviews start from your app-wide choice, then remember their own.
+4. Choose **Draft review**. Clearline answers each question, suggests cultural values with a quote from your notes, and lists what your notes don't cover.
+5. Edit the text, change the values, or adjust one answer with **Shorter**, **Warmer**, **More direct** or your own instruction. The back arrow restores the earlier version.
+6. **Accept into new document**, **Add to open document**, or **Copy** a comment.
+
+Drafting sends the name, notes, guidance and your writing style settings to the chosen provider. Adjusting also sends the current comment. The model is told to use only facts from your notes and to leave out personal matters unrelated to work, but it can still get things wrong: check every claim. Clearline flags numbers that aren't in your notes. Reviews always use the native OpenAI or Gemini client, even when the Agents SDK option is on.
+
+Notes and drafts are saved unencrypted in `reviews.json` on this Mac until you delete the review from the **Reviews** menu. Deleting also clears Clearline's recovery copies.
+
 ## AI provider configuration
 
 Open **Settings → AI Providers**. OpenAI and Gemini are configured independently; connect either or both. Read the cloud disclosure, then either enter your own key in the secure field or choose **Import from ~/.zshrc**. The importer scans only for literal OpenAI key assignments, prefers `OPENAI_API_KEY`, and never sources the file or evaluates substitutions. Ambiguous/nonliteral assignments are refused. It does not print the key. It stores a configured key in macOS Keychain with service `com.clearline.desktop.openai`, account `api-key`, accessible only on this unlocked device. Finder-launched apps read Keychain, not shell environment variables.
@@ -165,6 +180,7 @@ Data lives at `~/Library/Application Support/Clearline`:
 
 - `library.json`: versioned documents, stable IDs, monotonic revisions, selected document, and up to 50 snapshots per document.
 - `library.backup.json`: previous known-good library; a damaged primary is preserved as `library.damaged-<id>.json` before recovery.
+- `reviews.json` and `reviews.backup.json`: review notes, drafts, earlier versions, and the review model choice.
 - `api-usage.json`: local daily API token aggregates and recording start date; no credentials, prompts, or outputs.
 - `preferences.json`: goals, model/effort, dictionaries, terms, rule switches, explicitly supplied voice samples/profile, and app allow/block lists. **No keys.** Additive preference fields inherit defaults; invalid types fail visibly.
 

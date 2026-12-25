@@ -24,8 +24,14 @@ struct WorkspaceView: View {
     var body: some View {
         HSplitView {
             navigation.frame(minWidth: 210, idealWidth: 235, maxWidth: 300)
-            editorPane.frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
-            suggestionPane.frame(minWidth: 290, idealWidth: 320, maxWidth: 390)
+            ZStack {
+                // Keep the editor mounted so opening Reviews never resets selection or undo history.
+                HSplitView {
+                    editorPane.frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+                    suggestionPane.frame(minWidth: 290, idealWidth: 320, maxWidth: 390)
+                }.opacity(state.showReviews ? 0 : 1).disabled(state.showReviews).accessibilityHidden(state.showReviews)
+                if state.showReviews { ReviewsView(state: state, desk: state.reviews) }
+            }.frame(minWidth: 710, maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Palette.paper)
         .frame(minWidth: 960, minHeight: 640)
@@ -42,6 +48,7 @@ struct WorkspaceView: View {
             Button("Delete", role: .destructive) { if let deleting { state.delete(deleting) }; deleting = nil }
         } message: { Text("The document and its local revision history will be deleted, including recovery copies. This cannot be undone.") }
     }
+    private func isOpen(_ document: WritingDocument) -> Bool { state.library.selectedID == document.id && !state.showReviews }
     private var navigation: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
@@ -52,6 +59,10 @@ struct WorkspaceView: View {
             Button { state.newDocument(format: .rtf) } label: {
                 HStack { Image(systemName: "plus"); Text("New document"); Spacer(); Text("⌘N").font(.caption).opacity(0.6) }.font(.system(size: 12, weight: .medium)).padding(12).background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
             }.buttonStyle(.plain).disabled(!state.ready)
+            Button { state.reviews.open() } label: {
+                HStack { Image(systemName: "person.2"); Text("Reviews"); Spacer() }.font(.system(size: 12, weight: .medium)).padding(12)
+                    .foregroundStyle(state.showReviews ? Palette.mint : .white).background(state.showReviews ? .white.opacity(0.10) : .clear, in: RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
+            }.buttonStyle(.plain).disabled(!state.ready).padding(.top, 6).accessibilityAddTraits(state.showReviews ? .isSelected : [])
             HStack { Image(systemName: "magnifyingglass").foregroundStyle(.white.opacity(0.5)); TextField("Search your writing", text: $state.search).textFieldStyle(.plain).font(.system(size: 12)) }.padding(.vertical, 18)
             HStack { Text("YOUR DOCUMENTS").tracking(1.4); Spacer(); Text("\(state.library.documents.count)") }.font(.system(size: 9, weight: .semibold)).foregroundStyle(.white.opacity(0.5)).padding(.bottom, 12)
             ScrollView {
@@ -59,13 +70,13 @@ struct WorkspaceView: View {
                     ForEach(state.filteredDocuments) { document in
                         Button { state.select(document.id) } label: {
                             HStack(alignment: .top, spacing: 10) {
-                                Image(systemName: document.format == .md ? "doc.plaintext" : "doc.text").font(.system(size: 16)).foregroundStyle(state.library.selectedID == document.id ? Palette.mint : .white.opacity(0.45)).padding(.top, 2)
+                                Image(systemName: document.format == .md ? "doc.plaintext" : "doc.text").font(.system(size: 16)).foregroundStyle(isOpen(document) ? Palette.mint : .white.opacity(0.45)).padding(.top, 2)
                                 VStack(alignment: .leading, spacing: 5) {
                                     Text(document.title.isEmpty ? "Untitled" : document.title).font(.system(size: 12, weight: .medium)).lineLimit(2)
                                     Text(document.modified.formatted(date: .abbreviated, time: .omitted)).font(.system(size: 10)).foregroundStyle(.white.opacity(0.5))
                                 }
                                 Spacer(minLength: 0)
-                            }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(state.library.selectedID == document.id ? .white.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 9))
+                            }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(isOpen(document) ? .white.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 9))
                         }.buttonStyle(.plain).contextMenu {
                             Button("Duplicate") { state.duplicate(document) }
                             Button("Delete", role: .destructive) { deleting = document }

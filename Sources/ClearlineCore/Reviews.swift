@@ -127,3 +127,35 @@ public struct ReviewLibrary: Codable, Equatable, Sendable {
     public var effort: String?
     public init() {}
 }
+
+public extension Review {
+    /// One answered question, ready to place in a document.
+    struct Section: Equatable, Sendable {
+        public let title: String
+        public let values: String?
+        public let comment: String
+    }
+    var displayName: String {
+        let name = subject.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "Untitled review" : name
+    }
+    var documentTitle: String {
+        let name = subject.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\(kind.displayName) review" + (name.isEmpty ? "" : ": \(name)")
+    }
+    /// Answers with a comment, in form order.
+    var sections: [Section] {
+        kind.questions.compactMap { question in
+            guard let answer = answer(to: question.id) else { return nil }
+            let comment = answer.comment.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !comment.isEmpty else { return nil }
+            let names = question.choices.filter { choice in answer.values.contains { $0.id == choice.id } }.map(\.name)
+            return Section(title: question.title, values: names.isEmpty ? nil : "Cultural values: " + names.joined(separator: ", "), comment: comment)
+        }
+    }
+    func plainText(markdown: Bool) -> String {
+        sections.map { section in
+            [(markdown ? "### " : "") + section.title, section.values, section.comment].compactMap { $0 }.joined(separator: "\n\n")
+        }.joined(separator: "\n\n")
+    }
+}

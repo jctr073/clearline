@@ -101,6 +101,7 @@ struct SettingsView: View {
                 Toggle("Continuously check this editor with the selected model", isOn: $state.preferences.cloudAutomatic).disabled(!state.hasKey)
                 Text("Off by default. When enabled, document text is sent after typing pauses. Each request is bounded by your input limit. Cross-app text is never included.").font(.caption).foregroundStyle(.secondary)
                 Toggle("Use local OpenAI Agents SDK runtime", isOn: $state.preferences.useAgentService)
+                Text("Applies to writing tools. Reviews always connect to OpenAI directly.").font(.caption).foregroundStyle(.secondary)
                 Text("Requires the separately installed Python environment described in README. With this off, the Swift client uses OpenAI's Responses API directly. Both use the same structured proposal format. Gemini models always use the native Swift client.").font(.caption).foregroundStyle(.secondary)
             }
         }

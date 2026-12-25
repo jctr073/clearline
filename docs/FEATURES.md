@@ -69,6 +69,7 @@ Status meanings: **V** = implemented and the stated behavior was actually verifi
 | Minimal text/context and local/cloud disclosure | I | Selection scope, input caps, explicit cloud notice, no tools, `store: false`; follow-up includes previous proposal by design |
 | Opt-in continuous cloud checks | I | Off by default, debounced, capped requests, obsolete results ignored; live rate/cost/quality verification pending |
 | Untrusted document text cannot invoke actions | V/P | No model tools; source is serialized as untrusted input; only explicit user accept reaches editor. Prompt-injection quality evaluations pending |
+| Peer review writer | I/P | Notes, guidance, SBI/Freeform, per-answer adjustment, earlier versions, accept/append/copy, separate storage. Self and Manager are not implemented; live draft quality is not verified |
 | Validate structured output and ranges | V | Malformed/incomplete/refused/oversized/invalid-range results rejected; no source mutation |
 | Old response cannot overwrite new writing | V | Actual AISession apply test against advanced document revision preserves the newer writing |
 

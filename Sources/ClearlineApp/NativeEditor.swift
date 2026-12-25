@@ -137,10 +137,11 @@ struct NativeEditor: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let view = scroll.documentView as? ClearlineTextView else { return }
         let wasHidden = scroll.isHidden
-        if state.isMarkdownPreview && view.window?.firstResponder === view {
+        let hidden = state.isMarkdownPreview || state.showReviews
+        if hidden && view.window?.firstResponder === view {
             view.window?.makeFirstResponder(nil)
         }
-        scroll.isHidden = state.isMarkdownPreview
+        scroll.isHidden = hidden
         if wasHidden && !scroll.isHidden { view.window?.makeFirstResponder(view) }
         state.editor.textView = view
         let switching = state.editor.documentID != document.id || !context.coordinator.loaded
