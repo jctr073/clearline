@@ -70,5 +70,7 @@ public actor DocumentStore {
 public enum StoreError: String, Error, LocalizedError {
     case unsupportedSchema = "This library was created by a newer version. Your files have not been changed."
     case invalidLibrary = "The library contains duplicate document IDs. Restore a backup before continuing."
+    case unsupportedReviews = "Your reviews were saved by a newer version. The file has not been changed."
+    case invalidReviews = "The saved reviews contain duplicate IDs. Restore a backup before continuing."
     public var errorDescription: String? { rawValue }
 }

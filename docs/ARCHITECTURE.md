@@ -53,9 +53,19 @@ The streaming parser ignores progress/tool-like events except text-progress coun
 
 `GeminiProvider` implements the same protocol against the Gemini API's `streamGenerateContent` (SSE). `WritingPrompt` holds the provider-neutral instructions, input encoding, and payload validation shared by both wire formats; `WritingResult` parsing is shared too. `AIVendor` is derived from the model ID prefix, so preferences store only a model ID and the app routes each request to that vendor's Keychain key. Thought parts are excluded from the proposal; usage is taken from the last cumulative `usageMetadata` and recorded only for terminal responses. Gemini reports an invalid key as HTTP 400 `API_KEY_INVALID`, which maps to an authentication error without exposing the body. Model IDs are character-checked before becoming a URL path segment.
 
+Both native providers send a `StructuredRequest` (instructions, input, and a JSON Schema) through `StructuredProvider` and return the complete JSON answer. `WritingRequest` is converted to one before sending, and each feature validates its own result. The SDK worker's output type is fixed, so it serves `WritingRequest` only.
+
 The optional SDK boundary is a per-operation Python child. It uses official `Agent`, `Runner`, `OpenAIResponsesModel`, typed Pydantic output, no tools, one turn, bounded SDK retries/timeouts, and disabled tracing. A private pipe avoids a localhost credential listener. Credentials are neither command arguments nor child environment variables; stdin carries them in memory. The child has no persistent conversation state. The release installer must install/manage its own supported Python environment; the native provider requires none.
 
 Voice samples are used only when the user chooses Describe voice. Only the editable derived description accompanies subsequent requests, and only when enabled. Follow-up instructions keep the captured original and include the previous proposal explicitly. Fact-change detection is heuristic; it examines quantities, capitalized names/dates, links, and protected material, and asks for review. It cannot guarantee preservation or truth.
+
+## Reviews
+
+The engine for drafting professional reviews is in `ClearlineCore`; no screen uses it yet. `ReviewKind` lists peer, self, and manager reviews, and only peer has questions. Question and value IDs are saved with answers and must stay stable when wording changes.
+
+`ReviewPrompt` drafts every question in one request, or adjusts one answer. SBI and Freeform change the prompt, not the saved format. A draft that skips, repeats, or invents a question or value is rejected. The prompt asks for gaps to be listed instead of filled in. Evidence must be a passage from the notes; anything else is cleared locally. `ReviewCheck.unsupportedNumbers` finds numbers that are absent from the notes. These checks cannot prove a comment is accurate.
+
+`ReviewStore` keeps reviews in `reviews.json`, apart from the document library, with the same recovery approach. It refuses to overwrite a file from a newer version. Deleting a review must save with `purgeBackup`, which clears it from recovery copies. Notes are stored unencrypted, like documents.
 
 ## Cross-app isolation
 
