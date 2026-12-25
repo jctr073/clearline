@@ -18,17 +18,19 @@ public enum GeminiWire {
     }
 
     public static func body(_ request: WritingRequest) throws -> Data {
-        try WritingPrompt.validate(request)
+        try body(StructuredRequest(request))
+    }
+    public static func body(_ request: StructuredRequest) throws -> Data {
         var generation: [String: Any] = [
             "maxOutputTokens": request.configuration.maxOutputTokens,
             "responseMimeType": "application/json",
             // responseJsonSchema accepts standard JSON Schema, including additionalProperties.
-            "responseJsonSchema": OpenAIWire.schema
+            "responseJsonSchema": request.schema()
         ]
         if let effort = request.configuration.effort { generation["thinkingConfig"] = ["thinkingLevel": effort] }
         let body: [String: Any] = [
-            "systemInstruction": ["parts": [["text": WritingPrompt.instructions(for: request)]]],
-            "contents": [["role": "user", "parts": [["text": try WritingPrompt.input(for: request)]]]],
+            "systemInstruction": ["parts": [["text": request.instructions]]],
+            "contents": [["role": "user", "parts": [["text": request.input]]]],
             "generationConfig": generation
         ]
         return try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
@@ -73,7 +75,7 @@ public enum GeminiWire {
     }
 }
 
-public struct GeminiProvider: WritingProvider {
+public struct GeminiProvider: WritingProvider, StructuredProvider {
     private let key: String
     private let session: URLSession
     private let onUsage: @Sendable (String, TokenUsage) async -> Void
@@ -100,13 +102,16 @@ public struct GeminiProvider: WritingProvider {
     }
 
     public func perform(_ writing: WritingRequest, progress: @escaping @Sendable (Int) async -> Void) async throws -> WritingResult {
-        let body = try GeminiWire.body(writing)
-        let url = try GeminiWire.generateURL(model: writing.configuration.model, stream: true)
+        try OpenAIWire.parseResult(await complete(StructuredRequest(writing), progress: progress))
+    }
+    public func complete(_ structured: StructuredRequest, progress: @escaping @Sendable (Int) async -> Void) async throws -> Data {
+        let body = try GeminiWire.body(structured)
+        let url = try GeminiWire.generateURL(model: structured.configuration.model, stream: true)
         let config = session.configuration
         config.urlCache = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.timeoutIntervalForRequest = TimeInterval(writing.configuration.timeout)
-        config.timeoutIntervalForResource = TimeInterval(writing.configuration.timeout)
+        config.timeoutIntervalForRequest = TimeInterval(structured.configuration.timeout)
+        config.timeoutIntervalForResource = TimeInterval(structured.configuration.timeout)
         let streaming = URLSession(configuration: config)
         defer { streaming.invalidateAndCancel() }
         for attempt in 0..<3 {
@@ -129,7 +134,7 @@ public struct GeminiProvider: WritingProvider {
                     for try await byte in bytes { errorBody.append(byte); if errorBody.count >= 65536 { break } }
                     throw GeminiWire.error(status: http.statusCode, body: errorBody)
                 }
-                var text = "", received = 0, model = writing.configuration.model
+                var text = "", received = 0, model = structured.configuration.model
                 var usage: TokenUsage?, finish: String?
                 for try await line in bytes.lines {
                     try Task.checkCancellation()
@@ -150,7 +155,7 @@ public struct GeminiProvider: WritingProvider {
                 // Record usage only for terminal responses, even when the proposal is unusable.
                 if finish != nil, let usage { await onUsage(model, usage) }
                 guard finish == "STOP" else { throw ProviderError.incomplete }
-                return try OpenAIWire.parseResult(Data(text.utf8))
+                return Data(text.utf8)
             } catch let error as URLError {
                 if Task.isCancelled || error.code == .cancelled { throw CancellationError() }
                 if error.code == .timedOut { throw ProviderError.timeout }

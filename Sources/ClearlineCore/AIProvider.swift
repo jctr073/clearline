@@ -192,6 +192,28 @@ public protocol WritingProvider: Sendable {
     func perform(_ request: WritingRequest, progress: @escaping @Sendable (Int) async -> Void) async throws -> WritingResult
 }
 
+/// One prompt whose answer must match a JSON Schema. Every writing feature reaches a provider through this.
+public struct StructuredRequest: Sendable {
+    public let name: String
+    public let instructions: String
+    public let input: String
+    public let configuration: RequestConfiguration
+    let schema: @Sendable () -> [String: Any]
+    init(name: String, instructions: String, input: String, configuration: RequestConfiguration, schema: @escaping @Sendable () -> [String: Any]) {
+        self.name = name; self.instructions = instructions; self.input = input; self.configuration = configuration; self.schema = schema
+    }
+    init(_ request: WritingRequest) throws {
+        try WritingPrompt.validate(request)
+        self.init(name: "clearline_proposal", instructions: WritingPrompt.instructions(for: request), input: try WritingPrompt.input(for: request),
+                  configuration: request.configuration) { OpenAIWire.schema }
+    }
+}
+
+/// Returns the model's complete JSON answer. Callers validate its contents.
+public protocol StructuredProvider: Sendable {
+    func complete(_ request: StructuredRequest, progress: @escaping @Sendable (Int) async -> Void) async throws -> Data
+}
+
 /// Provider-neutral prompt and input shared by every wire format.
 public enum WritingPrompt {
     /// Enforces the input limit and revalidates the configuration at the wire boundary.
@@ -236,13 +258,13 @@ public enum WritingPrompt {
 
 public enum OpenAIWire {
     public static func body(_ request: WritingRequest, stream: Bool = true) throws -> Data {
-        try WritingPrompt.validate(request)
-        let instructions = WritingPrompt.instructions(for: request)
-        let encodedInput = try WritingPrompt.input(for: request)
-        var body: [String: Any] = ["model": request.configuration.model, "instructions": instructions,
-            "input": [["role": "user", "content": encodedInput]], "store": false, "stream": stream,
+        try body(StructuredRequest(request), stream: stream)
+    }
+    public static func body(_ request: StructuredRequest, stream: Bool = true) throws -> Data {
+        var body: [String: Any] = ["model": request.configuration.model, "instructions": request.instructions,
+            "input": [["role": "user", "content": request.input]], "store": false, "stream": stream,
             "max_output_tokens": request.configuration.maxOutputTokens,
-            "text": ["format": ["type": "json_schema", "name": "clearline_proposal", "strict": true, "schema": schema]]]
+            "text": ["format": ["type": "json_schema", "name": request.name, "strict": true, "schema": request.schema()]]]
         if let effort = request.configuration.effort { body["reasoning"] = ["effort": effort] }
         return try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
     }
@@ -256,13 +278,14 @@ public enum OpenAIWire {
                     "required": ["location", "length", "original", "replacement", "category", "explanation"]]]],
             "required": ["text", "explanation", "tone", "warnings", "recommendations", "edits"]]
     }
-    public static func parseResponse(_ data: Data) throws -> WritingResult {
+    public static func parseResponse(_ data: Data) throws -> WritingResult { try parseResult(outputText(data)) }
+    /// The answer text of a completed response that was not refused.
+    static func outputText(_ data: Data) throws -> Data {
         guard data.count <= 2_000_000, let object = try JSONSerialization.jsonObject(with: data) as? [String: Any], object["status"] as? String == "completed",
               let output = object["output"] as? [[String: Any]] else { throw ProviderError.incomplete }
         let content = output.filter { $0["type"] as? String == "message" }.flatMap { $0["content"] as? [[String: Any]] ?? [] }
         if content.contains(where: { $0["type"] as? String == "refusal" }) { throw ProviderError.incomplete }
-        let text = content.filter { $0["type"] as? String == "output_text" }.compactMap { $0["text"] as? String }.joined()
-        return try parseResult(Data(text.utf8))
+        return Data(content.filter { $0["type"] as? String == "output_text" }.compactMap { $0["text"] as? String }.joined().utf8)
     }
     public static func parseResult(_ data: Data) throws -> WritingResult {
         guard data.count <= 1_000_000, let result = try? JSONDecoder().decode(WritingResult.self, from: data),
@@ -271,7 +294,7 @@ public enum OpenAIWire {
     }
 }
 
-public struct OpenAIProvider: WritingProvider {
+public struct OpenAIProvider: WritingProvider, StructuredProvider {
     private let key: String
     private let session: URLSession
     private let onUsage: @Sendable (String, TokenUsage) async -> Void
@@ -287,12 +310,15 @@ public struct OpenAIProvider: WritingProvider {
         return ModelCapability.available(try JSONDecoder().decode(List.self, from: data).data.map(\.id))
     }
     public func perform(_ writing: WritingRequest, progress: @escaping @Sendable (Int) async -> Void) async throws -> WritingResult {
-        let body = try OpenAIWire.body(writing)
+        try OpenAIWire.parseResult(await complete(StructuredRequest(writing), progress: progress))
+    }
+    public func complete(_ structured: StructuredRequest, progress: @escaping @Sendable (Int) async -> Void) async throws -> Data {
+        let body = try OpenAIWire.body(structured)
         let config = session.configuration
         config.urlCache = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.timeoutIntervalForRequest = TimeInterval(writing.configuration.timeout)
-        config.timeoutIntervalForResource = TimeInterval(writing.configuration.timeout)
+        config.timeoutIntervalForRequest = TimeInterval(structured.configuration.timeout)
+        config.timeoutIntervalForResource = TimeInterval(structured.configuration.timeout)
         let streaming = URLSession(configuration: config)
         defer { streaming.invalidateAndCancel() }
         for attempt in 0..<3 {
@@ -321,9 +347,9 @@ public struct OpenAIProvider: WritingProvider {
                     if type == "response.output_text.delta" { count += (event["delta"] as? String ?? "").count; await progress(count) }
                     if ["response.completed", "response.failed", "response.incomplete"].contains(type),
                        let response = event["response"] as? [String: Any], let usage = TokenUsage.parse(response["usage"]) {
-                        await onUsage(response["model"] as? String ?? writing.configuration.model, usage)
+                        await onUsage(response["model"] as? String ?? structured.configuration.model, usage)
                     }
-                    if type == "response.completed", let response = event["response"] { return try OpenAIWire.parseResponse(JSONSerialization.data(withJSONObject: response)) }
+                    if type == "response.completed", let response = event["response"] { return try OpenAIWire.outputText(JSONSerialization.data(withJSONObject: response)) }
                     if ["response.failed", "response.incomplete", "error"].contains(type) { throw ProviderError.incomplete }
                 }
                 throw ProviderError.incomplete
