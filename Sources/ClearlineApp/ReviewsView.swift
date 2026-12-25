@@ -86,9 +86,17 @@ struct ReviewsView: View {
             }
             VStack(alignment: .leading, spacing: 6) {
                 label("Structure")
-                Picker("Structure", selection: binding(\.structure, review)) {
-                    ForEach(ReviewStructure.allCases) { Text($0.displayName).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 190)
+                HStack(spacing: 6) {
+                    ForEach(ReviewStructure.allCases) { structure in
+                        let selected = review.structure == structure
+                        Button { desk.update { $0.structure = structure } } label: {
+                            Text(structure.displayName).font(.system(size: 12, weight: selected ? .semibold : .regular)).padding(.horizontal, 14).padding(.vertical, 6)
+                                .background(selected ? Palette.teal.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 7))
+                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(selected ? Palette.teal : Color.primary.opacity(0.15)))
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain).foregroundStyle(selected ? Palette.teal : .primary).accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
                 Text(review.structure == .sbi ? "Situation, behavior, then impact." : "Whatever order suits your notes.").font(.system(size: 11)).foregroundStyle(.secondary)
             }
             draftControls(review)
@@ -107,13 +115,13 @@ struct ReviewsView: View {
         let vendor = AIVendor.serving(desk.model)
         VStack(alignment: .leading, spacing: 8) {
             Text("Drafting sends the name, notes and guidance to \(vendor.displayName), along with your writing style settings.\(vendor == .gemini ? " On Gemini’s free tier, Google may use them to improve its products." : "")")
-                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(.system(size: 11)).foregroundStyle(.primary.opacity(0.75)).fixedSize(horizontal: false, vertical: true)
             if !state.hasKey {
                 HStack { Text("Connect an OpenAI or Gemini key to draft reviews.").font(.caption); Spacer(); Button("Open Settings") { state.showSettings = true } }
             } else if !desk.modelAvailable {
                 Text("This model isn’t available. Choose another above, or refresh models in Settings.").font(.caption).foregroundStyle(.orange)
             }
-            Button(review.answers.isEmpty ? "Draft review" : "Redraft review") { desk.draft() }.buttonStyle(.borderedProminent).disabled(!desk.canDraft)
+            Button(review.answers.isEmpty ? "Draft review" : "Redraft review") { desk.draft() }.buttonStyle(.borderedProminent).foregroundStyle(Palette.onAccent).disabled(!desk.canDraft)
                 .help(review.answers.isEmpty ? "" : "Replaces both answers. You can go back to the earlier version of each.")
         }
     }
@@ -131,18 +139,20 @@ struct ReviewsView: View {
                                 Text(question.title).font(.system(size: 13, weight: .semibold))
                                 Text(question.help).font(.system(size: 11)).foregroundStyle(.secondary).lineSpacing(3)
                             }.frame(maxWidth: .infinity, alignment: .leading).padding(16).background(Palette.surface, in: RoundedRectangle(cornerRadius: 10))
+                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.12)))
                         }
                     }
                 }.padding(24)
             }
             Divider()
-            HStack {
-                Text("Check every claim before you submit.").font(.system(size: 10)).foregroundStyle(.secondary)
-                Spacer()
-                if let document = state.current {
-                    Button("Add to open document") { desk.appendToCurrentDocument() }.help("Adds the review to the end of \(document.title.isEmpty ? "Untitled" : document.title)")
+            VStack(alignment: .trailing, spacing: 10) {
+                Text("Check every claim before you submit.").font(.system(size: 11)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                HStack {
+                    if let document = state.current {
+                        Button("Add to open document") { desk.appendToCurrentDocument() }.fixedSize().help("Adds the review to the end of \(document.title.isEmpty ? "Untitled" : document.title)")
+                    }
+                    Button("Accept into new document") { desk.acceptIntoNewDocument() }.fixedSize().buttonStyle(.borderedProminent).foregroundStyle(Palette.onAccent)
                 }
-                Button("Accept into new document") { desk.acceptIntoNewDocument() }.buttonStyle(.borderedProminent)
             }.disabled(!desk.canAccept).padding(16)
         }
     }
@@ -207,6 +217,7 @@ private struct ReviewAnswerCard: View {
                         .accessibilityLabel("Comment for \(question.title)")
                 }
                 .background(Palette.paper, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.12)))
             let gaps = answer.missing, numbers = ReviewCheck.unsupportedNumbers(in: answer.comment, notes: review.notes)
             if !gaps.isEmpty || !numbers.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -215,12 +226,17 @@ private struct ReviewAnswerCard: View {
                 }.font(.system(size: 11)).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10).background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
             }
-            HStack(spacing: 6) {
-                ForEach(Self.adjustments, id: \.0) { name, text in Button(name) { desk.adjust(latest, instruction: text) }.controlSize(.small).fixedSize() }
-                TextField("Or say what to change", text: $instruction).textFieldStyle(.roundedBorder).controlSize(.small).onSubmit(send)
-                Button("Adjust", action: send).controlSize(.small).fixedSize().disabled(instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    ForEach(Self.adjustments, id: \.0) { name, text in Button(name) { desk.adjust(latest, instruction: text) }.controlSize(.small).fixedSize() }
+                }
+                HStack(spacing: 6) {
+                    TextField("Or say what to change", text: $instruction).textFieldStyle(.roundedBorder).onSubmit(send)
+                    Button("Adjust", action: send).fixedSize().disabled(instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
             }.disabled(!desk.canDraft || answer.comment.isEmpty)
-        }.padding(16).background(Palette.surface, in: RoundedRectangle(cornerRadius: 10)).disabled(desk.running != nil)
+        }.padding(16).background(Palette.surface, in: RoundedRectangle(cornerRadius: 10))
+                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.12))).disabled(desk.running != nil)
     }
     private func send() {
         guard desk.canDraft, !answer.comment.isEmpty else { return }

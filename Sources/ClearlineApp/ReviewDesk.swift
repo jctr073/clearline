@@ -151,7 +151,7 @@ final class ReviewDesk: ObservableObject {
             running = Running(reviewID: review.id, questionID: adjustment?.answer.questionID)
             task = Task {
                 do {
-                    let answers = try await provider.draft(request) { [weak self] count in await self?.receive(count, operation: operation) }
+                    let answers = try await provider.draft(request) { count in await self.receive(count, operation: operation) }
                     guard self.operation == operation else { return }
                     update(review.id) { saved in
                         if adjustment != nil { answers.forEach { saved.applyAdjustment($0) } } else { saved.apply(answers) }

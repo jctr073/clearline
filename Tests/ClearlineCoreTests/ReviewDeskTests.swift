@@ -132,6 +132,8 @@ final class ReviewDeskTests: XCTestCase {
     }
     func testScreenLaysOutAtTheMinimumWindowSize() async throws {
         let state = await makeState(), desk = state.reviews
+        let document = WritingDocument(title: "Open document", text: "Behind the screen", format: .rtf)
+        state.library.documents = [document]; state.library.selectedID = document.id
         desk.draft(); try await finish(desk)
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             let host = NSHostingView(rootView: WorkspaceView(state: state))
