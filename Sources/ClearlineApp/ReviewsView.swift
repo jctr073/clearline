@@ -121,7 +121,7 @@ struct ReviewsView: View {
             } else if !desk.modelAvailable {
                 Text("This model isn’t available. Choose another above, or refresh models in Settings.").font(.caption).foregroundStyle(.orange)
             }
-            Button(review.answers.isEmpty ? "Draft review" : "Redraft review") { desk.draft() }.buttonStyle(.borderedProminent).foregroundStyle(Palette.onAccent).disabled(!desk.canDraft)
+            Button { desk.draft() } label: { Text(review.answers.isEmpty ? "Draft review" : "Redraft review").foregroundStyle(desk.canDraft ? Palette.onAccent : .secondary) }.buttonStyle(.borderedProminent).disabled(!desk.canDraft)
                 .help(review.answers.isEmpty ? "" : "Replaces both answers. You can go back to the earlier version of each.")
         }
     }
@@ -151,9 +151,9 @@ struct ReviewsView: View {
                     if let document = state.current {
                         Button("Add to open document") { desk.appendToCurrentDocument() }.fixedSize().help("Adds the review to the end of \(document.title.isEmpty ? "Untitled" : document.title)")
                     }
-                    Button("Accept into new document") { desk.acceptIntoNewDocument() }.fixedSize().buttonStyle(.borderedProminent).foregroundStyle(Palette.onAccent)
+                    Button { desk.acceptIntoNewDocument() } label: { Text("Accept into new document").foregroundStyle(desk.canAccept ? Palette.onAccent : .secondary) }.fixedSize().buttonStyle(.borderedProminent)
                 }
-            }.disabled(!desk.canAccept).padding(16)
+            }.disabled(!desk.canAccept).padding(.horizontal, 10).padding(.vertical, 16)
         }
     }
     private func label(_ text: String) -> some View { Text(text).font(.system(size: 12, weight: .semibold)) }
